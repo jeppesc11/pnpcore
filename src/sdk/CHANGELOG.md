@@ -6,6 +6,74 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
+## 1.20
+
+### Added
+
+- Added support for .NET 11 #1925 [gautamdsheth - Gautam Sheth]
+- Added page filter for template extraction #1926 [Magnus-K-work - Magnus-K-work]
+- Added new provisioning schema - added flexible layout support #1883 [adam-it - Adam Wójcik]
+- Added SetViewXml API for list views #1826 [Guflly - Guflly]
+- Migrated SharePoint page modernization to PnP Core #1936 [YifengMao - YifengMao]
+
+### Changed
+
+- Allowed setting web part inside of a full width section #1882 [adam-it - Adam Wójcik]
+- Removed application insights #1915 [adam-it - Adam Wójcik]
+- Updated EndBug/add-and-commit to a commit hash in docfx workflow #1938 [Lil-Clanky - Marnix de Jong]
+- Added support for modern header footer #1859 [czullu - Christian Zuellig] [nicolaor - Rene Nicolao]
+- Dropped support for .NET 8/9 #1925 [gautamdsheth - Gautam Sheth]
+- Added explanation why a model consolidated away inside a batch cannot be used #1922 [svermaak - svermaak]
+- Fixed list item add/update for long, float and decimal values #1914 [turquoise-turtle - turquoise-turtle]
+- Added HTML entity preservation when extracting and saving page web parts #1932 [bcameron1231 - Beau Cameron]
+- Fixed issue while changing of field properties #1934 [gszdev - gszdev]
+- Fixed batch and CSOM requests hang forever when the response body stalls #1940 [Paxol - Mirko]
+- Fixed hidden user field value not being mapped from the StringId companion #1945 [svermaak - svermaak]
+- Added modernization to Core release steps #1944 [YifengMao - YifengMao]
+
+## [1.19]
+
+### Added 
+
+- Added retrieval API implementation #1744 [mgwojciech - Marcin Wojciechowski]
+- Added Provisioning engine #1847, #1848, #1849 [adam-it - Adam Wójcik]
+
+### Changed
+
+- Fixed PnP Core telemetry to work with Application Insights SDK v3 #1798 [lockerbill - lockerbill]
+- Updated Demo.ConsoleApp Sample #1833 [gszdev - gszdev]
+- Updated Demo.Blazor Sample #1834 [gszdev - gszdev]
+- Fixed Web.NewPage() freezes application #1827 [gszdev - gszdev]
+- Updated Demo.ASPNetCore Sample #1835 [gszdev - gszdev]
+- Fixed tenant hidden list url change #1855 [gszdev - gszdev] [czullu - Christian Zuellig]
+- Removed Viva Topics Support #1784 [adam-it - Adam Wójcik]
+- Updated ISharePointUser.Groups to the groups the user belongs to #1863 [svermaak - svermaak]
+- Updated delete by id on IWeb.SiteUsers and IWeb.SiteGroups #1864 [svermaak - svermaak]
+- Improved pnp core provisioning #1874 [adam-it - Adam Wójcik]
+- Added GetTransitiveGroups for membership via Entra ID and Microsoft 365 groups #1872 [svermaak - svermaak]
+- Added ExpirationDateTime support for sharing links #1896 [gautamdsheth - Gautam Sheth]
+- Added handling of unpublished News pages at template extraction #1881 [Magnus-K-work - Magnus-K-work]
+- Skipped consolidated away models when loading extra pages in a batch #1887 [svermaak - svermaak]
+- Fixed folder creation in SharePoint lists #1884 [nicolaor - Rene Nicolao]
+- Fixed loss of visible no-image page headers on load/save #1908 [YifengMao - Yifeng]
+- Fixed handling ListInstance content type binding #1907 [gszdev - gszdev]
+- Fixed TokenParser - Taxonomy, TermStore (nested QueryProperties using Graph) #1906 [gszdev - gszdev]
+- Removed SharePoint Syntex support #1875 [adam-it - Adam Wójcik]
+- Updated the HandleValidateAddAndUpdateResponse in the ListItem to pass on the error code and error message if present #1819 [Guflly - Guflly]
+- Added flag to handle page published status #1885 [Magnus-K-work - Magnus-K-work]
+
+## [1.18]
+
+### Added 
+
+- Added CSOM-based GetItems support #1802 [Jeppe Mastrup Spanggaard - jeppesc11]
+
+### Changed 
+
+- Fixed negative currency values returned by LoadListDataAsStreamAsync #1818 [mateusz-sintel - mateusz-sintel]
+- Fixed MC791596 banner migration incorrectly adding a banner header on pages with no header #1758 [nicolaor - Rene Nicolao]
+- Updated Demo.WPF sample #1829 [gszdev - gszdev]
+
 ## [1.17]
 
 ### Added 

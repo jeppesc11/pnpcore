@@ -8,18 +8,26 @@ on:
     - 'src/sdk/PnP.Core/**'
     - 'src/sdk/PnP.Core.Auth/**'
     - 'src/sdk/PnP.Core.Admin/**'
+    - 'src/sdk/PnP.Core.Provisioning/**'
     - 'src/sdk/PnP.Core.Test/**'
     - 'src/sdk/PnP.Core.Auth.Test/**'
     - 'src/sdk/PnP.Core.Admin.Test/**'
+    - 'src/sdk/PnP.Core.Provisioning.Test/**'
+    - 'src/sdk/PnP.Core.Modernization/**'
+    - 'src/sdk/PnP.Core.Modernization.Test/**'
   pull_request:
     branches: [ dev ]
     paths:
     - 'src/sdk/PnP.Core/**'
     - 'src/sdk/PnP.Core.Auth/**'
     - 'src/sdk/PnP.Core.Admin/**'
+    - 'src/sdk/PnP.Core.Provisioning/**'
     - 'src/sdk/PnP.Core.Test/**'
     - 'src/sdk/PnP.Core.Auth.Test/**'
     - 'src/sdk/PnP.Core.Admin.Test/**'
+    - 'src/sdk/PnP.Core.Provisioning.Test/**'
+    - 'src/sdk/PnP.Core.Modernization/**'
+    - 'src/sdk/PnP.Core.Modernization.Test/**'
 
 jobs:
   build:
@@ -32,15 +40,15 @@ jobs:
 
     steps:
     - name: Wait for actions to finish
-      uses: softprops/turnstyle@afaccda0f3c0136fb7cb4a734b9b96be03599948 # v3.3.2
+      uses: softprops/turnstyle@ec9869921df7799d5afea364f4026770f3760342 # v3.3.5
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}              
     - name: Checkout
-      uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - name: Setup .NET Core
-      uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
       with:
-        dotnet-version: '10.0.x'
+        dotnet-version: '11.0.x'
     - name: Install dependencies
       run: dotnet restore
       working-directory: src/sdk
@@ -57,9 +65,11 @@ jobs:
         dotnet test ./PnP.Core.Test/PnP.Core.Test.csproj --no-restore --verbosity normal --collect:"XPlat Code Coverage"
         dotnet test ./PnP.Core.Auth.Test/PnP.Core.Auth.Test.csproj --no-restore --verbosity normal --collect:"XPlat Code Coverage"
         dotnet test ./PnP.Core.Admin.Test/PnP.Core.Admin.Test.csproj --no-restore --verbosity normal --collect:"XPlat Code Coverage"
-      working-directory: src/sdk    
+        dotnet test ./PnP.Core.Provisioning.Test/PnP.Core.Provisioning.Test.csproj --no-restore --verbosity normal --filter TestCategory=Offline --collect:"XPlat Code Coverage"
+        dotnet test ./PnP.Core.Modernization.Test/PnP.Core.Modernization.Test.csproj --no-restore --verbosity normal --filter TestCategory=Offline --collect:"XPlat Code Coverage"
+      working-directory: src/sdk
     - name: Upload coverage to Codecov 📝
-      uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
+      uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
       with:
         token: ${{ secrets.CODECOV_TOKEN }}
         files: src/sdk/**/coverage.cobertura.xml        

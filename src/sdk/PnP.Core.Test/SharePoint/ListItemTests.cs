@@ -11,7 +11,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Linq.Expressions;
+using System.Net.Http;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 
 namespace PnP.Core.Test.SharePoint
@@ -106,6 +108,311 @@ namespace PnP.Core.Test.SharePoint
                 }
             }
         }
+
+        #region Currency field negative value tests
+
+        /// <summary>
+        /// Regression test for reading Currency fields via LoadListDataAsStreamAsync (RenderListData).
+        /// Negative currency values (e.g. -1) must keep their sign and match the values returned by GetByIdAsync.
+        /// </summary>
+        [TestMethod]
+        public async Task CurrencyFieldNegativeValuesViaLoadListDataAsStreamTest()
+        {
+            //TestCommon.Instance.Mocking = false;
+            using (var context = await TestCommon.Instance.GetContextAsync(TestCommon.TestSite))
+            {
+                string listTitle = TestCommon.GetPnPSdkTestAssetName("CurrencyFieldNegativeValuesViaLoadListDataAsStreamTest");
+
+                IList myList = null;
+
+                try
+                {
+                    myList = await context.Web.Lists.GetByTitleAsync(listTitle);
+
+                    if (TestCommon.Instance.Mocking && myList != null)
+                    {
+                        Assert.Inconclusive("Test data set should be setup to not have the list available.");
+                    }
+
+                    if (myList == null)
+                    {
+                        myList = await context.Web.Lists.AddAsync(listTitle, ListTemplateType.GenericList);
+                    }
+
+                    // Add two currency fields using different currency locales
+                    string fldCurrency1 = "MyCurrency";
+                    await myList.Fields.AddCurrencyAsync(fldCurrency1, new FieldCurrencyOptions()
+                    {
+                        Group = "TEST GROUP",
+                        CurrencyLocaleId = 1033, // $123,456.00 (United States)
+                        AddToDefaultView = true,
+                    });
+
+                    string fldCurrency2 = "MyCurrency2";
+                    await myList.Fields.AddCurrencyAsync(fldCurrency2, new FieldCurrencyOptions()
+                    {
+                        Group = "TEST GROUP",
+                        CurrencyLocaleId = 1059, // 123,456.00 Br (Belarus)
+                        AddToDefaultView = true,
+                    });
+
+                    var negativeSmallItem = await myList.Items.AddAsync(new Dictionary<string, object>
+                    {
+                        { "Title", "NegativeSmall" },
+                        { fldCurrency1, -1 },
+                        { fldCurrency2, -1 }
+                    });
+
+                    var negativeLargeItem = await myList.Items.AddAsync(new Dictionary<string, object>
+                    {
+                        { "Title", "NegativeLarge" },
+                        { fldCurrency1, -1234.56 },
+                        { fldCurrency2, -1234.56 }
+                    });
+
+                    var positiveItem = await myList.Items.AddAsync(new Dictionary<string, object>
+                    {
+                        { "Title", "Positive" },
+                        { fldCurrency1, 67.67 },
+                        { fldCurrency2, 67.67 }
+                    });
+
+                    var zeroItem = await myList.Items.AddAsync(new Dictionary<string, object>
+                    {
+                        { "Title", "Zero" },
+                        { fldCurrency1, 0 },
+                        { fldCurrency2, 0 }
+                    });
+
+                    var negativeSmallViaGet = await myList.Items.GetByIdAsync(negativeSmallItem.Id);
+                    var negativeLargeViaGet = await myList.Items.GetByIdAsync(negativeLargeItem.Id);
+                    var positiveViaGet = await myList.Items.GetByIdAsync(positiveItem.Id);
+                    var zeroViaGet = await myList.Items.GetByIdAsync(zeroItem.Id);
+
+                    Assert.AreEqual(-1d, Convert.ToDouble(negativeSmallViaGet[fldCurrency1]));
+                    Assert.AreEqual(-1234.56, Convert.ToDouble(negativeLargeViaGet[fldCurrency1]));
+                    Assert.AreEqual(67.67, Convert.ToDouble(positiveViaGet[fldCurrency1]));
+                    Assert.AreEqual(0d, Convert.ToDouble(zeroViaGet[fldCurrency1]));
+
+                    Assert.AreEqual(-1d, Convert.ToDouble(negativeSmallViaGet[fldCurrency2]));
+                    Assert.AreEqual(-1234.56, Convert.ToDouble(negativeLargeViaGet[fldCurrency2]));
+                    Assert.AreEqual(67.67, Convert.ToDouble(positiveViaGet[fldCurrency2]));
+                    Assert.AreEqual(0d, Convert.ToDouble(zeroViaGet[fldCurrency2]));
+
+                    myList.Items.Clear();
+                    await myList.LoadListDataAsStreamAsync(new RenderListDataOptions()
+                    {
+                        RenderOptions = RenderListDataOptionsFlags.ListData,
+                        ViewXml = $"<View><ViewFields><FieldRef Name='Title' /><FieldRef Name='{fldCurrency1}' /><FieldRef Name='{fldCurrency2}' /></ViewFields><RowLimit>10</RowLimit></View>"
+                    });
+
+                    var streamItems = myList.Items.AsRequested().ToList();
+                    Assert.AreEqual(4, streamItems.Count);
+
+                    var negativeSmallViaStream = streamItems.First(p => p.Id == negativeSmallItem.Id);
+                    var negativeLargeViaStream = streamItems.First(p => p.Id == negativeLargeItem.Id);
+                    var positiveViaStream = streamItems.First(p => p.Id == positiveItem.Id);
+                    var zeroViaStream = streamItems.First(p => p.Id == zeroItem.Id);
+
+                    Assert.AreEqual(-1d, Convert.ToDouble(negativeSmallViaStream[fldCurrency1]));
+                    Assert.AreEqual(-1234.56, Convert.ToDouble(negativeLargeViaStream[fldCurrency1]));
+                    Assert.AreEqual(67.67, Convert.ToDouble(positiveViaStream[fldCurrency1]));
+                    Assert.AreEqual(0d, Convert.ToDouble(zeroViaStream[fldCurrency1]));
+
+                    Assert.AreEqual(-1d, Convert.ToDouble(negativeSmallViaStream[fldCurrency2]));
+                    Assert.AreEqual(-1234.56, Convert.ToDouble(negativeLargeViaStream[fldCurrency2]));
+                    Assert.AreEqual(67.67, Convert.ToDouble(positiveViaStream[fldCurrency2]));
+                    Assert.AreEqual(0d, Convert.ToDouble(zeroViaStream[fldCurrency2]));
+                }
+                finally
+                {
+                    if (myList != null)
+                    {
+                        await myList.DeleteAsync();
+                    }
+                }
+            }
+        }
+
+        #endregion
+
+        #region Long, float and decimal value tests
+
+        // Regression tests for https://github.com/pnp/pnpcore/issues/1888: long, float and decimal values were sent to
+        // AddValidateUpdateItemUsingPath and ValidateUpdateListItem as JSON numbers, which SharePoint rejects with
+        // "Cannot convert a primitive value to the expected type 'Edm.String'".
+        //
+        // Offline by design. The add/update is queued into a batch and the generated payload is inspected rather than
+        // executed, so no recorded responses are needed. Building the payload normally loads the web's regional
+        // settings from the server first, which is why these tests populate them up front.
+
+        [TestMethod]
+        public async Task AddLongFloatDecimalValuesGeneratesStringFieldValues()
+        {
+            //TestCommon.Instance.Mocking = false;
+            using (var context = await TestCommon.Instance.GetContextWithoutInitializationAsync(TestCommon.TestSite))
+            {
+                var list = BuildOfflineList(context, decimalSeparator: ".");
+                var batch = context.NewBatch();
+
+                await list.Items.AddBatchAsync(batch, new Dictionary<string, object>
+                {
+                    { "Title", "Issue 1888" },
+                    { "Long", 5000000000L },
+                    { "NegativeLong", -42L },
+                    { "Float", 0.1f },
+                    { "Decimal", 5.5m },
+                    { "Int", 12 },
+                    { "Double", 0.1d },
+                });
+
+                Assert.AreEqual(1, batch.Requests.Count);
+                var request = batch.Requests.First().Value;
+                Assert.AreEqual(HttpMethod.Post, request.Method);
+                Assert.IsTrue(request.ApiCall.Request.EndsWith($"/_api/Web/Lists(guid'{list.Id}')/AddValidateUpdateItemUsingPath"), $"Unexpected request: {request.ApiCall.Request}");
+
+                var formValues = GetFormValues(request);
+                Assert.AreEqual(7, formValues.Count);
+                AssertStringFieldValue(formValues, "Title", "Issue 1888");
+                AssertStringFieldValue(formValues, "Long", "5000000000");
+                AssertStringFieldValue(formValues, "NegativeLong", "-42");
+                // Not 0.100000001490116, which is what widening the float to a double gives
+                AssertStringFieldValue(formValues, "Float", "0.1");
+                AssertStringFieldValue(formValues, "Decimal", "5.5");
+                // int and double already worked, they must keep producing the same payload
+                AssertStringFieldValue(formValues, "Int", "12");
+                AssertStringFieldValue(formValues, "Double", "0.1");
+            }
+        }
+
+        [TestMethod]
+        public async Task UpdateLongFloatDecimalValuesGeneratesStringFieldValues()
+        {
+            //TestCommon.Instance.Mocking = false;
+            using (var context = await TestCommon.Instance.GetContextWithoutInitializationAsync(TestCommon.TestSite))
+            {
+                var list = BuildOfflineList(context, decimalSeparator: ".");
+                var item = BuildOfflineListItem(list, 7);
+                var batch = context.NewBatch();
+
+                item["Long"] = 5000000000L;
+                item["NegativeLong"] = -42L;
+                item["Float"] = 0.1f;
+                item["Decimal"] = 5.5m;
+                item["Int"] = 12;
+                item["Double"] = 0.1d;
+                await item.UpdateBatchAsync(batch);
+
+                Assert.AreEqual(1, batch.Requests.Count);
+                var request = batch.Requests.First().Value;
+                Assert.AreEqual(HttpMethod.Post, request.Method);
+                Assert.IsTrue(request.ApiCall.Request.EndsWith($"/_api/web/lists/getbyid(guid'{list.Id}')/items(7)/ValidateUpdateListItem"), $"Unexpected request: {request.ApiCall.Request}");
+
+                var formValues = GetFormValues(request);
+                Assert.AreEqual(6, formValues.Count);
+                AssertStringFieldValue(formValues, "Long", "5000000000");
+                AssertStringFieldValue(formValues, "NegativeLong", "-42");
+                AssertStringFieldValue(formValues, "Float", "0.1");
+                AssertStringFieldValue(formValues, "Decimal", "5.5");
+                AssertStringFieldValue(formValues, "Int", "12");
+                AssertStringFieldValue(formValues, "Double", "0.1");
+            }
+        }
+
+        [TestMethod]
+        public async Task AddAndUpdateFloatDecimalValuesUseTheSiteDecimalSeparator()
+        {
+            //TestCommon.Instance.Mocking = false;
+            using (var context = await TestCommon.Instance.GetContextWithoutInitializationAsync(TestCommon.TestSite))
+            {
+                var list = BuildOfflineList(context, decimalSeparator: ",");
+                var item = BuildOfflineListItem(list, 7);
+                var batch = context.NewBatch();
+
+                await list.Items.AddBatchAsync(batch, new Dictionary<string, object>
+                {
+                    { "Long", 5000000000L },
+                    { "Float", 0.1f },
+                    { "Decimal", 5.5m },
+                    { "Double", 0.1d },
+                });
+
+                item["Long"] = -42L;
+                item["Float"] = 0.7f;
+                item["Decimal"] = 6.75m;
+                item["Double"] = 0.7d;
+                await item.UpdateBatchAsync(batch);
+
+                Assert.AreEqual(2, batch.Requests.Count);
+
+                var addFormValues = GetFormValues(batch.Requests.Values.Single(p => p.ApiCall.Request.EndsWith("/AddValidateUpdateItemUsingPath")));
+                AssertStringFieldValue(addFormValues, "Long", "5000000000");
+                AssertStringFieldValue(addFormValues, "Float", "0,1");
+                AssertStringFieldValue(addFormValues, "Decimal", "5,5");
+                AssertStringFieldValue(addFormValues, "Double", "0,1");
+
+                var updateFormValues = GetFormValues(batch.Requests.Values.Single(p => p.ApiCall.Request.EndsWith("/ValidateUpdateListItem")));
+                AssertStringFieldValue(updateFormValues, "Long", "-42");
+                AssertStringFieldValue(updateFormValues, "Float", "0,7");
+                AssertStringFieldValue(updateFormValues, "Decimal", "6,75");
+                AssertStringFieldValue(updateFormValues, "Double", "0,7");
+            }
+        }
+
+        private static Core.Model.SharePoint.List BuildOfflineList(PnPContext context, string decimalSeparator)
+        {
+            // Adding or updating an item loads these from the server unless they're already available, and numbers
+            // are formatted with the site's decimal separator
+            var regionalSettings = context.Web.RegionalSettings as RegionalSettings;
+            regionalSettings.DecimalSeparator = decimalSeparator;
+            regionalSettings.DateSeparator = "/";
+            regionalSettings.Requested = true;
+            regionalSettings.TimeZone.Requested = true;
+
+            var list = new Core.Model.SharePoint.List
+            {
+                PnPContext = context,
+                Parent = context.Web.Lists,
+                Id = Guid.NewGuid()
+            };
+            // Normally set when the list is loaded, the item urls are built from it
+            list.AddMetadata(PnPConstants.MetaDataRestId, list.Id.ToString());
+
+            return list;
+        }
+
+        private static ListItem BuildOfflineListItem(Core.Model.SharePoint.List list, int id)
+        {
+            var item = new ListItem
+            {
+                PnPContext = list.PnPContext,
+                Parent = list.Items,
+                Id = id
+            };
+            // Normally set when the item is loaded, the update url is built from it
+            item.AddMetadata(PnPConstants.MetaDataRestId, id.ToString());
+
+            return item;
+        }
+
+        private static Dictionary<string, JsonElement> GetFormValues(BatchRequest request)
+        {
+            using (var body = JsonDocument.Parse(request.ApiCall.JsonBody))
+            {
+                return body.RootElement.GetProperty("formValues").EnumerateArray()
+                    .ToDictionary(p => p.GetProperty("FieldName").GetString(), p => p.GetProperty("FieldValue").Clone());
+            }
+        }
+
+        private static void AssertStringFieldValue(Dictionary<string, JsonElement> formValues, string fieldName, string expected)
+        {
+            Assert.IsTrue(formValues.ContainsKey(fieldName), $"{fieldName} is missing from formValues");
+            // SharePoint only accepts FieldValue as a string, a JSON number is what caused the Edm.String error
+            Assert.AreEqual(JsonValueKind.String, formValues[fieldName].ValueKind, $"{fieldName} was sent as {formValues[fieldName].GetRawText()}");
+            Assert.AreEqual(expected, formValues[fieldName].GetString());
+        }
+
+        #endregion
 
         [TestMethod]
         public async Task AddListItemWithFolderTest()
@@ -303,10 +610,17 @@ namespace PnP.Core.Test.SharePoint
                     await list.Items.AddBatchAsync(propItem);
                 }
 
-                await Assert.ThrowsExceptionAsync<SharePointRestServiceException>(async () =>
+                var exception = await Assert.ThrowsExceptionAsync<SharePointRestServiceException>(async () =>
                 {
                     await context.ExecuteAsync();
                 });
+
+                var error = exception.Error as SharePointRestError;
+                Assert.IsNotNull(error);
+                Assert.AreEqual(string.Format(PnPCoreResources.Exception_ListItemAdd_WrongInternalFieldName, "MetaInfo"), exception.Message);
+                Assert.AreEqual(exception.Message, error.Message);
+                Assert.AreEqual(0, error.ServerErrorCode);
+                Assert.AreEqual("abc", error.AdditionalData["ErrorMessage"]);
 
                 await list.DeleteAsync();
             }
@@ -354,6 +668,11 @@ namespace PnP.Core.Test.SharePoint
                     var errors = await context.ExecuteAsync(false);
 
                     Assert.IsTrue(errors.Count == 2);
+                    var error = errors[0].Error as SharePointRestError;
+                    Assert.IsNotNull(error);
+                    Assert.AreEqual(string.Format(PnPCoreResources.Exception_ListItemAdd_WrongInternalFieldName, "MetaInfo"), error.Message);
+                    Assert.AreEqual(0, error.ServerErrorCode);
+                    Assert.AreEqual("abc", error.AdditionalData["ErrorMessage"]);
                 }
                 finally
                 {
@@ -407,6 +726,11 @@ namespace PnP.Core.Test.SharePoint
                     var errors = await context.ExecuteAsync(batch, false);
 
                     Assert.IsTrue(errors.Count == 2);
+                    var error = errors[0].Error as SharePointRestError;
+                    Assert.IsNotNull(error);
+                    Assert.AreEqual(string.Format(PnPCoreResources.Exception_ListItemAdd_WrongInternalFieldName, "MetaInfo"), error.Message);
+                    Assert.AreEqual(0, error.ServerErrorCode);
+                    Assert.AreEqual("abc", error.AdditionalData["ErrorMessage"]);
                 }
                 finally
                 {

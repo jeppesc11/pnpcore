@@ -1,4 +1,6 @@
+using AngleSharp.Html.Parser;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using PnP.Core.Model;
 using PnP.Core.Model.SharePoint;
 using PnP.Core.QueryModel;
 using PnP.Core.Services;
@@ -9,6 +11,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Linq.Expressions;
+using System.Net;
 using System.Reflection;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -1812,6 +1815,257 @@ namespace PnP.Core.Test.SharePoint
         #endregion
 
         #region Page Header handling
+        [DataTestMethod]
+        [DataRow("")]
+        [DataRow("Engineer")]
+        public async Task NoImagePageHeaderFromHtmlWithAuthorTest(string role)
+        {
+            //TestCommon.Instance.Mocking = false;
+            var original = new PageHeader(null, PageHeaderType.Default, null)
+            {
+                LayoutType = PageHeaderLayoutType.NoImage,
+                Authors = JsonSerializer.Serialize(new[]
+                {
+                    new { id = "i:0#.f|membership|author@contoso.com", upn = "author@contoso.com", name = "Example Author", role }
+                }),
+                AuthorByLine = "[\"author@contoso.com\"]"
+            };
+            string html = await original.ToHtmlAsync("No-image author regression");
+            using (var document = new HtmlParser().ParseDocument(html))
+            {
+                Assert.AreEqual("", document.QuerySelector("[data-sp-controldata]").InnerHtml);
+            }
+
+            var loaded = new PageHeader(null, PageHeaderType.Default, null);
+            loaded.FromHtml(html);
+
+            Assert.AreEqual(PageHeaderType.Default, loaded.Type);
+            Assert.AreEqual(PageHeaderLayoutType.NoImage, loaded.LayoutType);
+            Assert.AreEqual(original.Authors, loaded.Authors);
+            Assert.AreEqual(original.AuthorByLine, loaded.AuthorByLine);
+            Assert.AreEqual(role, JsonSerializer.Deserialize<JsonElement>(loaded.Authors)[0].GetProperty("role").GetString());
+            Assert.AreEqual(html, await loaded.ToHtmlAsync("No-image author regression"));
+        }
+
+        [DataTestMethod]
+        [DataRow(true, true, "", PageHeaderType.Default)]
+        [DataRow(true, false, "", PageHeaderType.Default)]
+        [DataRow(false, true, "", PageHeaderType.Default)]
+        [DataRow(false, false, "", PageHeaderType.None)]
+        [DataRow(false, false, "<span>Legacy title</span>", PageHeaderType.Custom)]
+        [DataRow(true, true, "<span>Visible title</span>", PageHeaderType.Custom)]
+        public void NoImagePageHeaderFromHtmlContractTest(bool includeAuthors, bool includeByline, string innerHtml, PageHeaderType expectedType)
+        {
+            //TestCommon.Instance.Mocking = false;
+            var properties = new Dictionary<string, object>
+            {
+                ["title"] = "A title alone does not indicate a visible header",
+                ["imageSourceType"] = 4,
+                ["layoutType"] = "NoImage",
+                ["textAlignment"] = "Left"
+            };
+            if (includeAuthors)
+            {
+                properties["authors"] = Array.Empty<object>();
+            }
+            if (includeByline)
+            {
+                properties["authorByline"] = Array.Empty<string>();
+            }
+
+            string controlData = JsonSerializer.Serialize(new
+            {
+                id = "cbe7b0a9-3504-44dd-a3a3-0e5cacd07788",
+                dataVersion = "1.4",
+                serverProcessedContent = new { imageSources = new { } },
+                properties
+            });
+            foreach (string encoded in new[] { WebUtility.HtmlEncode(controlData), WebUtility.UrlEncode(controlData) })
+            {
+                var header = new PageHeader(null, PageHeaderType.Default, null);
+                header.FromHtml($"<div><div data-sp-canvascontrol=\"\" data-sp-canvasdataversion=\"1.4\" data-sp-controldata=\"{encoded}\">{innerHtml}</div></div>");
+
+                Assert.AreEqual(expectedType, header.Type);
+                Assert.AreEqual(PageHeaderLayoutType.NoImage, header.LayoutType);
+            }
+        }
+
+        [TestMethod]
+        public async Task NoImagePageHeaderFromDefaultAndLegacyTemplatesTest()
+        {
+            //TestCommon.Instance.Mocking = false;
+            var original = new PageHeader(null, PageHeaderType.Default, null) { LayoutType = PageHeaderLayoutType.NoImage };
+            var loaded = new PageHeader(null, PageHeaderType.Default, null);
+            loaded.FromHtml(await original.ToHtmlAsync("Visible header"));
+            Assert.AreEqual(PageHeaderType.Default, loaded.Type);
+            Assert.AreEqual("[]", loaded.Authors);
+            Assert.AreEqual("[]", loaded.AuthorByLine);
+
+            loaded.FromHtml(PageHeader.NoHeader("Legacy no header"));
+            Assert.AreEqual(PageHeaderType.None, loaded.Type);
+            Assert.AreEqual(PageHeaderLayoutType.NoImage, loaded.LayoutType);
+        }
+
+        [DataTestMethod]
+        [DataRow(null, PageHeaderType.Default)]
+        [DataRow("", PageHeaderType.Default)]
+        [DataRow("<div></div>", PageHeaderType.None)]
+        public void EmptyPageHeaderFromHtmlTest(string html, PageHeaderType expectedType)
+        {
+            //TestCommon.Instance.Mocking = false;
+            var header = new PageHeader(null, PageHeaderType.None, null);
+            header.FromHtml(html);
+            Assert.AreEqual(expectedType, header.Type);
+        }
+
+        [DataTestMethod]
+        [DataRow(PageHeaderLayoutType.FullWidthImage)]
+        [DataRow(PageHeaderLayoutType.ColorBlock)]
+        public async Task DefaultPageHeaderLayoutRoundTripTest(PageHeaderLayoutType layout)
+        {
+            //TestCommon.Instance.Mocking = false;
+            var original = new PageHeader(null, PageHeaderType.Default, null) { LayoutType = layout };
+            var loaded = new PageHeader(null, PageHeaderType.None, null);
+            loaded.FromHtml(await original.ToHtmlAsync("Visible header"));
+            Assert.AreEqual(PageHeaderType.Default, loaded.Type);
+            Assert.AreEqual(layout, loaded.LayoutType);
+        }
+
+        [DataTestMethod]
+        [DataRow(null, 0)]
+        [DataRow("Engineer", 1)]
+        public async Task NoImagePageHeaderRoundTripTest(string role, int id)
+        {
+            //TestCommon.Instance.Mocking = false;
+            using (var context = await TestCommon.Instance.GetContextAsync(TestCommon.TestSite, id))
+            {
+                var page = await context.Web.NewPageAsync();
+                string pageName = TestCommon.GetPnPSdkTestAssetName($"NoImagePageHeaderRoundTripTest-{id}.aspx");
+                // Use a person rather than the current principal, which can be an app-only identity.
+                var user = role == null ? null : await context.Web.SiteUsers
+                    .QueryProperties(p => p.Id, p => p.LoginName)
+                    .FirstOrDefaultAsync(p => p.LoginName.StartsWith("i:0#.f|membership|") && p.Mail != "");
+                if (role != null)
+                {
+                    Assert.IsNotNull(user, "The test site must contain a user with a UPN.");
+                }
+                string upn = user?.LoginName.Split('|').Last();
+                int userId = user?.Id ?? -1;
+                page.LayoutType = PageLayoutType.Article;
+                page.PageTitle = "No-image author regression";
+                page.AddSection(CanvasSectionTemplate.OneColumn, 1);
+                page.AddControl(page.NewTextPart("Body content must survive."), page.Sections[0].Columns[0]);
+                page.SetDefaultPageHeader();
+                page.PageHeader.LayoutType = PageHeaderLayoutType.NoImage;
+                page.PageHeader.TopicHeader = "Topic to remove";
+                page.PageHeader.Authors = role == null ? "[]" : JsonSerializer.Serialize(new[]
+                {
+                    new { id = user.LoginName, upn, name = "Example Author", role }
+                });
+                page.PageHeader.AuthorByLine = role == null ? "[]" : JsonSerializer.Serialize(new[] { upn });
+                page.PageHeader.AuthorByLineId = userId;
+
+                await page.SaveAsync(pageName);
+                try
+                {
+                    // Check values written by SaveAsync as well as independent persisted responses.
+                    AssertNoImagePageHeaderFields(((Page)page).PageListItem, role, upn, userId);
+                    string pageUrl = $"{page.PagesLibrary.RootFolder.ServerRelativeUrl}/{pageName}";
+                    var persisted = await context.Web.GetFileByServerRelativeUrlAsync(pageUrl,
+                        p => p.ListItemAllFields.QueryProperties(i => i.All, i => i.ParentList.QueryProperties(
+                            l => l.Fields.QueryProperties(f => f.InternalName, f => f.FieldTypeKind, f => f.TypeAsString, f => f.Title))));
+                    AssertNoImagePageHeaderFields(persisted.ListItemAllFields, role, upn, userId);
+
+                    var loaded = (await context.Web.GetPagesAsync(pageName)).Single();
+                    Assert.AreNotSame(page, loaded);
+                    AssertNoImagePageHeader(loaded.PageHeader, role, upn, userId);
+                    Assert.AreEqual(PageLayoutType.Article, loaded.LayoutType);
+
+                    await loaded.SaveAsync();
+                    AssertNoImagePageHeaderFields(((Page)loaded).PageListItem, role, upn, userId);
+                    persisted = await context.Web.GetFileByServerRelativeUrlAsync(pageUrl,
+                        p => p.ListItemAllFields.QueryProperties(i => i.All, i => i.ParentList.QueryProperties(
+                            l => l.Fields.QueryProperties(f => f.InternalName, f => f.FieldTypeKind, f => f.TypeAsString, f => f.Title))));
+                    AssertNoImagePageHeaderFields(persisted.ListItemAllFields, role, upn, userId);
+
+                    var reloaded = (await context.Web.GetPagesAsync(pageName)).Single();
+                    Assert.AreNotSame(loaded, reloaded);
+                    AssertNoImagePageHeader(reloaded.PageHeader, role, upn, userId);
+                    Assert.AreEqual("No-image author regression", reloaded.PageTitle);
+                    Assert.AreEqual("Body content must survive.", ((IPageText)reloaded.Controls.Single()).Text);
+
+                    if (role != null)
+                    {
+                        reloaded.RemovePageHeader();
+                        Assert.AreEqual(PageHeaderType.None, reloaded.PageHeader.Type);
+                        await reloaded.SaveAsync();
+                        var removedItem = ((Page)reloaded).PageListItem;
+                        Assert.AreEqual("", removedItem[PageConstants.PageLayoutContentField]);
+                        Assert.IsTrue(!removedItem.Values.TryGetValue(PageConstants._AuthorByline, out object removedByline) || removedByline == null);
+                        Assert.IsNull(removedItem[PageConstants._TopicHeader]);
+
+                        persisted = await context.Web.GetFileByServerRelativeUrlAsync(pageUrl,
+                            p => p.ListItemAllFields.QueryProperties(i => i.All, i => i.ParentList.QueryProperties(
+                                l => l.Fields.QueryProperties(f => f.InternalName, f => f.FieldTypeKind, f => f.TypeAsString, f => f.Title))));
+                        Assert.IsTrue(string.IsNullOrEmpty(persisted.ListItemAllFields[PageConstants.PageLayoutContentField]?.ToString()));
+                        Assert.IsTrue(!persisted.ListItemAllFields.Values.TryGetValue(PageConstants._AuthorByline, out object persistedByline) || persistedByline == null);
+                        Assert.IsTrue(string.IsNullOrEmpty(persisted.ListItemAllFields[PageConstants._TopicHeader]?.ToString()));
+                        StringAssert.Contains(persisted.ListItemAllFields[PageConstants.CanvasField].ToString(), "Body content must survive.");
+                    }
+                }
+                finally
+                {
+                    await page.DeleteAsync();
+                }
+            }
+        }
+
+        private static void AssertNoImagePageHeader(IPageHeader header, string role, string upn, int userId)
+        {
+            Assert.AreEqual(PageHeaderType.Default, header.Type);
+            Assert.AreEqual(PageHeaderLayoutType.NoImage, header.LayoutType);
+            var authors = JsonSerializer.Deserialize<JsonElement>(header.Authors);
+            var byline = JsonSerializer.Deserialize<JsonElement>(header.AuthorByLine);
+            Assert.AreEqual(role == null ? 0 : 1, authors.GetArrayLength());
+            Assert.AreEqual(role == null ? 0 : 1, byline.GetArrayLength());
+            if (role != null)
+            {
+                Assert.AreEqual($"i:0#.f|membership|{upn}", authors[0].GetProperty("id").GetString());
+                Assert.AreEqual(upn, authors[0].GetProperty("upn").GetString());
+                Assert.AreEqual("Example Author", authors[0].GetProperty("name").GetString());
+                Assert.AreEqual(role, authors[0].GetProperty("role").GetString());
+                Assert.AreEqual(upn, byline[0].GetString());
+                Assert.AreEqual(userId, header.AuthorByLineId);
+            }
+        }
+
+        private static void AssertNoImagePageHeaderFields(IListItem item, string role, string upn, int userId)
+        {
+            Assert.AreEqual("No-image author regression", item[PageConstants.Title]);
+            StringAssert.Contains(item[PageConstants.CanvasField].ToString(), "Body content must survive.");
+            Assert.AreEqual("Topic to remove", item[PageConstants._TopicHeader]);
+            var header = new PageHeader(null, PageHeaderType.None, null);
+            header.FromHtml(item[PageConstants.PageLayoutContentField].ToString());
+            item.Values.TryGetValue(PageConstants._AuthorByline, out object bylineValue);
+            var users = bylineValue as IFieldValueCollection;
+            if (role != null)
+            {
+                Assert.IsNotNull(users);
+                Assert.AreEqual(1, users.Values.Count);
+                header.AuthorByLineId = ((IFieldUserValue)users.Values.Single()).LookupId;
+            }
+            else
+            {
+                Assert.IsTrue(users == null || users.Values.Count == 0);
+            }
+            AssertNoImagePageHeader(header, role, upn, userId);
+            using (var document = new HtmlParser().ParseDocument(item[PageConstants.PageLayoutContentField].ToString()))
+            {
+                var data = JsonSerializer.Deserialize<JsonElement>(document.QuerySelector("[data-sp-controldata]").GetAttribute("data-sp-controldata"));
+                Assert.AreEqual("No-image author regression", data.GetProperty("properties").GetProperty("title").GetString());
+            }
+        }
+
         [TestMethod]
         public async Task NoPageHeaderTest()
         {
@@ -2022,6 +2276,7 @@ namespace PnP.Core.Test.SharePoint
                 page = pages.AsEnumerable().First();
 
                 Assert.IsTrue(page.PageHeader.ImageServerRelativeUrl == headerImage.ServerRelativeUrl);
+                Assert.AreEqual(PageHeaderType.Custom, page.PageHeader.Type);
                 Assert.IsTrue(page.PageHeader.TranslateX.HasValue == false);
                 Assert.IsTrue(page.PageHeader.TranslateY.HasValue == false);
                 Assert.IsTrue(page.PageHeader.LayoutType == PageHeaderLayoutType.ColorBlock);
@@ -2075,6 +2330,7 @@ namespace PnP.Core.Test.SharePoint
                 page = pages.AsEnumerable().First();
 
                 Assert.IsTrue(page.PageHeader.ImageServerRelativeUrl == headerImage.ServerRelativeUrl);
+                Assert.AreEqual(PageHeaderType.Custom, page.PageHeader.Type);
                 Assert.IsTrue(page.PageHeader.TranslateX.HasValue == true);
                 Assert.IsTrue(page.PageHeader.TranslateX.Value == 5.3);
                 Assert.IsTrue(page.PageHeader.TranslateY.HasValue == true);
@@ -2120,6 +2376,7 @@ namespace PnP.Core.Test.SharePoint
                     var page = pages.AsEnumerable().First();
 
                     Assert.IsTrue(pages.Count == 1);
+                    Assert.AreEqual(PageHeaderType.Default, page.PageHeader.Type);
                     Assert.IsTrue(page.PageHeader.LayoutType == PageHeaderLayoutType.NoImage);
 
                     newPage = pages.AsEnumerable().First();
@@ -3481,11 +3738,17 @@ namespace PnP.Core.Test.SharePoint
                 var newPage = await context.Web.NewPageAsync(PageLayoutType.Home);
                 string pageName = TestCommon.GetPnPSdkTestAssetName("HomePageCreate.aspx");
 
+                newPage.SetDefaultPageHeader();
+                newPage.PageHeader.LayoutType = PageHeaderLayoutType.NoImage;
+                newPage.PageHeader.TopicHeader = "Home must not persist a normal header";
+
                 // A simple section and text control to the page                
                 newPage.AddControl(newPage.NewTextPart("PnP"), newPage.DefaultSection.DefaultColumn);
 
                 // Save the page
                 await newPage.SaveAsync(pageName);
+                Assert.IsTrue(string.IsNullOrEmpty(((Page)newPage).PageListItem[PageConstants.PageLayoutContentField]?.ToString()));
+                Assert.IsTrue(string.IsNullOrEmpty(((Page)newPage).PageListItem[PageConstants._TopicHeader]?.ToString()));
 
                 // Load the page again
                 pages = await context.Web.GetPagesAsync(pageName);
@@ -3531,37 +3794,6 @@ namespace PnP.Core.Test.SharePoint
         }
         #endregion
 
-        #region Other page types: Topic page
-        [TestMethod]
-        public async Task TopicPageClone()
-        {
-            //TestCommon.Instance.Mocking = false;
-            TestCommon.SharePointVivaTopicsTestSetup();
-
-            using (var context = await TestCommon.Instance.GetContextAsync(TestCommon.VivaTopicCenterTestSite))
-            {
-                // We assume this page exists for now, once there's support to create new topic pages this can be updated
-                var pages = await context.Web.GetPagesAsync("topicA");
-                var topicPage = pages.AsEnumerable().First();
-                string pageName = TestCommon.GetPnPSdkTestAssetName("TopicPageClone.aspx");
-
-                // Save the page under a new name
-                topicPage.PageTitle = "TopicPageClone";
-                await topicPage.SaveAsync(pageName);
-
-                // Load the page again
-                pages = await context.Web.GetPagesAsync(pageName);
-                Assert.IsTrue(pages.Count == 1);
-                topicPage = pages.AsEnumerable().First();
-
-                Assert.IsTrue(topicPage.LayoutType == PageLayoutType.Topic);
-
-                // Delete the page
-                await topicPage.DeleteAsync();
-            }
-        }
-        #endregion
-
         #region Other page types : SingleWebPartAppPage page
         [TestMethod]
         public async Task SingleWebPartAppPageCreate()
@@ -3602,6 +3834,77 @@ namespace PnP.Core.Test.SharePoint
         #endregion
 
         #region Miscellaneous
+        [TestMethod]
+        public async Task LoadPagePreservesEncodedWebPartProperties()
+        {
+            const string webPartId = "11111111-1111-4111-8111-111111111111";
+            const string htmlContent = "<div title=\"&quot;\">&amp; &lt; &#39;</div>";
+            const string script = "const quote = '&quot;';";
+            const string text = "&quot; &amp; &lt; &gt; &#39; &#x22; &amp;quot;";
+
+            using (var context = await TestCommon.Instance.GetContextAsync(TestCommon.TestSite))
+            {
+                var pages = await context.Web.GetPagesAsync("Home");
+                Assert.AreEqual(1, pages.Count);
+                var page = pages.Single();
+                var webPart = page.Controls.OfType<IPageWebPart>().Single(p => p.WebPartId == webPartId);
+
+                Assert.AreEqual(htmlContent, webPart.Properties.GetProperty("htmlContent").GetString());
+                Assert.AreEqual(script, webPart.Properties.GetProperty("script").GetString());
+                Assert.AreEqual(text, webPart.Properties.GetProperty("text").GetString());
+
+                var document = new HtmlParser().ParseDocument(((PageWebPart)webPart).ToHtml(1));
+                var serializedWebPartData = document.QuerySelector("[data-sp-webpartdata]").GetAttribute("data-sp-webpartdata");
+                var serializedProperties = JsonSerializer.Deserialize<JsonElement>(serializedWebPartData).GetProperty("properties");
+                Assert.AreEqual(htmlContent, serializedProperties.GetProperty("htmlContent").GetString());
+                Assert.AreEqual(script, serializedProperties.GetProperty("script").GetString());
+                Assert.AreEqual(text, serializedProperties.GetProperty("text").GetString());
+
+                var news = page.Controls.OfType<IPageWebPart>().Single(p => p.WebPartId == page.DefaultWebPartToWebPartId(DefaultWebPart.News));
+                Assert.AreEqual("FeaturedNews", news.Properties.GetProperty("layoutId").GetString());
+            }
+        }
+
+        [TestMethod]
+        public async Task LoadPageRecoversLegacyDoubleDecodedQuote()
+        {
+            const string webPartId = "11111111-1111-4111-8111-111111111111";
+            using (var context = await TestCommon.Instance.GetContextAsync(TestCommon.TestSite))
+            {
+                var pages = await context.Web.GetPagesAsync("Home");
+                Assert.AreEqual(1, pages.Count);
+                var webPart = pages.Single().Controls.OfType<IPageWebPart>().Single(p => p.WebPartId == webPartId);
+
+                Assert.AreEqual("const quote = '\"';", webPart.Properties.GetProperty("script").GetString());
+
+                var document = new HtmlParser().ParseDocument(((PageWebPart)webPart).ToHtml(1));
+                var serializedWebPartData = document.QuerySelector("[data-sp-webpartdata]").GetAttribute("data-sp-webpartdata");
+                var serializedProperties = JsonSerializer.Deserialize<JsonElement>(serializedWebPartData).GetProperty("properties");
+                Assert.AreEqual("const quote = '\"';", serializedProperties.GetProperty("script").GetString());
+            }
+        }
+
+        [TestMethod]
+        public async Task LoadPagePreservesEncodedSectionBackgroundProperties()
+        {
+            const string zoneId = "fed1887c-145d-42fc-a459-ffc27f0cd3fa";
+            const string fileName = "R&amp;D &quot;team&quot; &lt;1&gt;.jpg";
+
+            using (var context = await TestCommon.Instance.GetContextAsync(TestCommon.TestSite))
+            {
+                var pages = await context.Web.GetPagesAsync("Home");
+                Assert.AreEqual(1, pages.Count);
+                var sectionBackground = pages.Single().Controls.OfType<SectionBackgroundControl>().Single();
+
+                Assert.AreEqual(fileName, sectionBackground.Properties.GetProperty("zoneBackground").GetProperty(zoneId).GetProperty("imageData").GetProperty("fileName").GetString());
+
+                var document = new HtmlParser().ParseDocument(sectionBackground.ToHtml(1));
+                var serializedWebPartData = document.QuerySelector("[data-sp-webpartdata]").GetAttribute("data-sp-webpartdata");
+                var serializedProperties = JsonSerializer.Deserialize<JsonElement>(serializedWebPartData).GetProperty("properties");
+                Assert.AreEqual(fileName, serializedProperties.GetProperty("zoneBackground").GetProperty(zoneId).GetProperty("imageData").GetProperty("fileName").GetString());
+            }
+        }
+
         private static string CallEscapeJsonValues(string input)
         {
             var method = typeof(PageWebPart).GetMethod("EscapeJsonValues", BindingFlags.NonPublic | BindingFlags.Static);
@@ -3631,6 +3934,125 @@ namespace PnP.Core.Test.SharePoint
             string input = "data-config-json=\\\"{\\\"key\\\":\\\"value\\\"}\\\"";
             string result = CallEscapeJsonValues(input);
             Assert.AreEqual(input, result);
+        }
+        #endregion
+
+        #region Full width sections (issue #1801)
+        // A web part declares full bleed support in its manifest, but the manifest is not part of the page markup.
+        // These offline tests cover the other ways such a web part is recognized as full bleed capable, which are
+        // needed to save a page having such a web part in a one column full width section.
+
+        // Planner web part: declares full bleed support in its manifest but is not a known full bleed web part
+        private const string fullBleedWebPartId = "39c4c1c2-63fa-41be-8cc2-f6c0b49b253d";
+
+        [TestMethod]
+        public async Task FullWidthSection_WebPartLoadedFromFullWidthSectionCanBeSaved()
+        {
+            using (var context = await TestCommon.Instance.GetContextWithoutInitializationAsync(TestCommon.TestSite))
+            {
+                var page = new Page(context, null, null);
+                LoadFromHtml(page, FullBleedWebPartHtml(sectionFactor: 0, properties: "{\"planId\":\"\",\"isFullScreen\":false}"));
+
+                var webPart = page.Controls.Cast<PageWebPart>().Single();
+                Assert.AreEqual(CanvasSectionTemplate.OneColumnFullWidth, webPart.Section.Type);
+                Assert.IsTrue(webPart.SupportsFullBleed);
+
+                // Update the properties the way Set-PnPPageWebPart does, the page must still be writable
+                webPart.PropertiesJson = "{\"planId\":\"123\",\"isFullScreen\":false}";
+                Assert.IsTrue(webPart.SupportsFullBleed);
+                Assert.IsTrue(webPart.ToHtml(1).Contains(fullBleedWebPartId));
+            }
+        }
+
+        [TestMethod]
+        public async Task FullWidthSection_IsFullWidthFalseDoesNotRevokeFullBleedSupport()
+        {
+            using (var context = await TestCommon.Instance.GetContextWithoutInitializationAsync(TestCommon.TestSite))
+            {
+                var page = new Page(context, null, null);
+                LoadFromHtml(page, FullBleedWebPartHtml(sectionFactor: 0, properties: "{\"isFullWidth\":false}"));
+
+                var webPart = page.Controls.Cast<PageWebPart>().Single();
+                Assert.IsTrue(webPart.SupportsFullBleed);
+                Assert.IsTrue(webPart.ToHtml(1).Contains(fullBleedWebPartId));
+            }
+        }
+
+        [TestMethod]
+        public async Task FullWidthSection_WebPartLoadedFromRegularSectionIsNotFullBleedCapable()
+        {
+            using (var context = await TestCommon.Instance.GetContextWithoutInitializationAsync(TestCommon.TestSite))
+            {
+                var page = new Page(context, null, null);
+                LoadFromHtml(page, FullBleedWebPartHtml(sectionFactor: 12, properties: "{\"planId\":\"\"}"));
+
+                var webPart = page.Controls.Cast<PageWebPart>().Single();
+                Assert.AreEqual(CanvasSectionTemplate.OneColumn, webPart.Section.Type);
+                Assert.IsFalse(webPart.SupportsFullBleed);
+            }
+        }
+
+        [TestMethod]
+        public async Task FullWidthSection_IsFullWidthPropertyMakesWebPartFullBleedCapable()
+        {
+            using (var context = await TestCommon.Instance.GetContextWithoutInitializationAsync(TestCommon.TestSite))
+            {
+                var page = new Page(context, null, null);
+                page.AddSection(CanvasSectionTemplate.OneColumnFullWidth, 1);
+
+                var webPart = page.NewWebPart() as PageWebPart;
+                webPart.WebPartId = fullBleedWebPartId;
+                Assert.IsFalse(webPart.SupportsFullBleed);
+
+                webPart.PropertiesJson = "{\"isFullWidth\": true}";
+                Assert.IsTrue(webPart.SupportsFullBleed);
+
+                page.AddControl(webPart, page.Sections[0]);
+                Assert.IsTrue(webPart.ToHtml(1).Contains(fullBleedWebPartId));
+            }
+        }
+
+        [TestMethod]
+        public async Task FullWidthSection_WebPartWithoutFullBleedSupportIsRejected()
+        {
+            using (var context = await TestCommon.Instance.GetContextWithoutInitializationAsync(TestCommon.TestSite))
+            {
+                var page = new Page(context, null, null);
+                page.AddSection(CanvasSectionTemplate.OneColumnFullWidth, 1);
+
+                var webPart = page.NewWebPart() as PageWebPart;
+                webPart.WebPartId = fullBleedWebPartId;
+                webPart.PropertiesJson = "{\"isFullWidth\": false}";
+                page.AddControl(webPart, page.Sections[0]);
+
+                Assert.IsFalse(webPart.SupportsFullBleed);
+                Assert.ThrowsException<ClientException>(() => webPart.ToHtml(1));
+            }
+        }
+
+        private static void LoadFromHtml(Page page, string html)
+        {
+            var method = typeof(Page).GetMethod("LoadFromHtml", BindingFlags.NonPublic | BindingFlags.Instance);
+            method.Invoke(page, new object[] { html, null });
+        }
+
+        // Markup as SharePoint stores it after the web part was saved in the page editor
+        private static string FullBleedWebPartHtml(int sectionFactor, string properties)
+        {
+            const string instanceId = "2ec1ac96-a6fb-4eff-a02e-8b33b926338d";
+
+            string controlData = $"{{\"position\":{{\"layoutIndex\":1,\"zoneIndex\":1,\"zoneId\":\"4b716503-1c3f-48ad-8785-3078a01547a0\",\"sectionIndex\":1,\"sectionFactor\":{sectionFactor},\"controlIndex\":1}}," +
+                                 $"\"emphasis\":{{\"zoneEmphasis\":0}},\"id\":\"{instanceId}\",\"controlType\":3,\"isFromSectionTemplate\":false,\"addedFromPersistedData\":true," +
+                                 $"\"webPartId\":\"{fullBleedWebPartId}\",\"reservedWidth\":1552,\"reservedHeight\":148}}";
+
+            string webPartData = $"{{\"id\":\"{fullBleedWebPartId}\",\"instanceId\":\"{instanceId}\",\"title\":\"Planner\",\"description\":\"Planner\",\"audiences\":[]," +
+                                 $"\"hideOn\":{{\"mobile\":false}},\"serverProcessedContent\":{{\"htmlStrings\":{{}},\"searchablePlainTexts\":{{}},\"imageSources\":{{}},\"links\":{{}}}}," +
+                                 $"\"dataVersion\":\"2.0\",\"properties\":{properties},\"containsDynamicDataSource\":false}}";
+
+            return $"<div><div data-sp-canvascontrol=\"\" data-sp-canvasdataversion=\"1.0\" data-sp-controldata=\"{System.Net.WebUtility.HtmlEncode(controlData)}\">" +
+                   $"<div data-sp-webpart=\"\" data-sp-webpartdataversion=\"2.0\" data-sp-webpartdata=\"{System.Net.WebUtility.HtmlEncode(webPartData)}\">" +
+                   $"<div data-sp-componentid=\"\">{fullBleedWebPartId}</div>" +
+                   $"<div data-sp-htmlproperties=\"\"></div></div></div></div>";
         }
         #endregion
 

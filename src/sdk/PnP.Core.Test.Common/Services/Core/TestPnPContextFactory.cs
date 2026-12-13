@@ -58,13 +58,6 @@ namespace PnP.Core.Test.Common.Services
             IOptions<PnPGlobalSettingsOptions> globalOptions,
             EventHub eventHub) : base(logger, sharePointRestClient, microsoftGraphClient, contextOptions, globalOptions, eventHub)
         {
-            if (TelemetryManager != null && !TestCommonBase.RunningInGitHubWorkflow())
-            {
-                // Send telemetry to the test Azure AppInsights instance
-#pragma warning disable CS0618 // Type or member is obsolete
-                TelemetryManager.TelemetryClient.InstrumentationKey = "6073339d-9e70-4004-9ff7-1345316ade97";
-#pragma warning restore CS0618 // Type or member is obsolete
-            }
         }
 
         public override PnPContext Create(string name, PnPContextOptions options = null)
@@ -87,7 +80,7 @@ namespace PnP.Core.Test.Common.Services
             return await CreateAsync(configuration.SiteUrl, configuration.AuthenticationProvider, options).ConfigureAwait(false);
         }
 
-        internal async Task<PnPContext> CreateWithTelemetryManagerAsync(string name, TelemetryManager telemetryManager)
+        public Task<PnPContext> CreateWithoutInitializationAsync(string name)
         {
             name = UpdateConfigurationForApplicationPermissions(name);
 
@@ -100,41 +93,7 @@ namespace PnP.Core.Test.Common.Services
             }
 
             // Use the provided settings to create a new instance of SPOContext
-            var context = new PnPContext(Log, configuration.AuthenticationProvider, SharePointRestClient, MicrosoftGraphClient, ContextOptions, GlobalOptions, telemetryManager)
-            {
-                Uri = configuration.SiteUrl
-            };
-
-            ConfigurePnPContextForTesting(ref context);
-
-            await ConfigureTelemetry(context).ConfigureAwait(false);
-
-            // Perform context initialization
-            await InitializeContextAsync(context, null).ConfigureAwait(false);
-
-            // Configure the global Microsoft Graph settings
-            context.GraphFirst = ContextOptions.GraphFirst;
-            context.GraphCanUseBeta = ContextOptions.GraphCanUseBeta;
-            context.GraphAlwaysUseBeta = ContextOptions.GraphAlwaysUseBeta;
-
-            return context;
-
-        }
-
-        public async Task<PnPContext> CreateWithoutInitializationAsync(string name)
-        {
-            name = UpdateConfigurationForApplicationPermissions(name);
-
-            // Search for the provided configuration
-            var configuration = ContextOptions.Configurations.FirstOrDefault(c => c.Name == name);
-            if (configuration == null)
-            {
-                throw new ClientException(ErrorType.ConfigurationError,
-                    string.Format(PnPCoreResources.Exception_ConfigurationError_InvalidPnPContextConfigurationName, name));
-            }
-
-            // Use the provided settings to create a new instance of SPOContext
-            var context = new PnPContext(Log, configuration.AuthenticationProvider, SharePointRestClient, MicrosoftGraphClient, ContextOptions, GlobalOptions, TelemetryManager)
+            var context = new PnPContext(Log, configuration.AuthenticationProvider, SharePointRestClient, MicrosoftGraphClient, ContextOptions, GlobalOptions)
             {
                 Uri = configuration.SiteUrl
             };
@@ -146,21 +105,17 @@ namespace PnP.Core.Test.Common.Services
             context.GraphCanUseBeta = ContextOptions.GraphCanUseBeta;
             context.GraphAlwaysUseBeta = ContextOptions.GraphAlwaysUseBeta;
 
-            await ConfigureTelemetry(context).ConfigureAwait(false);
-
-            return context;
+            return Task.FromResult(context);
 
         }
 
         public async Task<PnPContext> CreateLiveAsync(Uri url, IAuthenticationProvider authenticationProvider)
         {
             // Use the provided settings to create a new instance of SPOContext
-            var context = new PnPContext(Log, authenticationProvider, SharePointRestClient, MicrosoftGraphClient, ContextOptions, GlobalOptions, TelemetryManager)
+            var context = new PnPContext(Log, authenticationProvider, SharePointRestClient, MicrosoftGraphClient, ContextOptions, GlobalOptions)
             {
                 Uri = url
             };
-
-            await ConfigureTelemetry(context).ConfigureAwait(false);
 
             // Perform context initialization
             await InitializeContextAsync(context, null).ConfigureAwait(false);
@@ -182,14 +137,12 @@ namespace PnP.Core.Test.Common.Services
         public async override Task<PnPContext> CreateAsync(Uri url, IAuthenticationProvider authenticationProvider, PnPContextOptions options = null)
         {
             // Use the provided settings to create a new instance of SPOContext
-            var context = new PnPContext(Log, authenticationProvider, SharePointRestClient, MicrosoftGraphClient, ContextOptions, GlobalOptions, TelemetryManager)
+            var context = new PnPContext(Log, authenticationProvider, SharePointRestClient, MicrosoftGraphClient, ContextOptions, GlobalOptions)
             {
                 Uri = url
             };
 
             ConfigurePnPContextForTesting(ref context);
-
-            await ConfigureTelemetry(context).ConfigureAwait(false);
 
             // Perform context initialization
             await InitializeContextAsync(context, options).ConfigureAwait(false);
@@ -220,7 +173,7 @@ namespace PnP.Core.Test.Common.Services
 
         public async override Task<PnPContext> CreateAsync(Guid groupId, IAuthenticationProvider authenticationProvider, PnPContextOptions options = null)
         {
-            var context = new PnPContext(Log, authenticationProvider, SharePointRestClient, MicrosoftGraphClient, ContextOptions, GlobalOptions, TelemetryManager);
+            var context = new PnPContext(Log, authenticationProvider, SharePointRestClient, MicrosoftGraphClient, ContextOptions, GlobalOptions);
 
             ConfigurePnPContextForTesting(ref context);
 
@@ -236,7 +189,7 @@ namespace PnP.Core.Test.Common.Services
 
         public async override Task<PnPContext> CreateAsync(Guid groupId, PnPContextOptions options = null)
         {
-            var context = new PnPContext(Log, ContextOptions.DefaultAuthenticationProvider, SharePointRestClient, MicrosoftGraphClient, ContextOptions, GlobalOptions, TelemetryManager);
+            var context = new PnPContext(Log, ContextOptions.DefaultAuthenticationProvider, SharePointRestClient, MicrosoftGraphClient, ContextOptions, GlobalOptions);
 
             ConfigurePnPContextForTesting(ref context);
 
@@ -246,26 +199,6 @@ namespace PnP.Core.Test.Common.Services
             await InitializeContextAsync(context, options).ConfigureAwait(false);
 
             return context;
-        }
-
-        internal PnPGlobalSettingsOptions GetGlobalSettingsOptions()
-        {
-            return GlobalOptions;
-        }
-
-        internal void HookupTelemetryManager()
-        {
-            TelemetryManager = new TestTelemetryManager(GetGlobalSettingsOptions());
-        }
-
-        internal void RemoveTelemetryManager()
-        {
-            TelemetryManager = null;
-        }
-
-        internal TelemetryManager GetTelemetryManager()
-        {
-            return TelemetryManager;
         }
 
         private void ConfigurePnPContextForTesting(ref PnPContext context)

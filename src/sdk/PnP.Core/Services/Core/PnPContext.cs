@@ -1,5 +1,7 @@
 ﻿using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using PnP.Core.Model.Copilot.Internal;
+using PnP.Core.Model.Copilot.Public;
 using PnP.Core.Model.Me;
 using PnP.Core.Model.Security;
 using PnP.Core.Model.SharePoint;
@@ -60,7 +62,7 @@ namespace PnP.Core.Services
             return new Social();
         }, true);
 
-        private readonly Lazy<IMe> me= new Lazy<IMe>(() =>
+        private readonly Lazy<IMe> me = new Lazy<IMe>(() =>
         {
             return new Me();
         }, true);
@@ -68,6 +70,11 @@ namespace PnP.Core.Services
         private readonly Lazy<IContentTypeHub> contentTypeHub = new Lazy<IContentTypeHub>(() =>
         {
             return new ContentTypeHub();
+        }, true);
+
+        private readonly Lazy<ICopilot> copilot = new Lazy<ICopilot>(() =>
+        {
+            return new Copilot();
         }, true);
 
         #endregion
@@ -81,7 +88,6 @@ namespace PnP.Core.Services
 
         #region Private properties
 
-        private readonly TelemetryManager telemetry;
         private Batch currentBatch;
 
         #endregion
@@ -92,15 +98,13 @@ namespace PnP.Core.Services
                            SharePointRestClient sharePointRestClient,
                            MicrosoftGraphClient microsoftGraphClient,
                            IOptions<PnPContextFactoryOptions> contextOptions,
-                           IOptions<PnPGlobalSettingsOptions> globalOptions,
-                           TelemetryManager telemetryManager) :
+                           IOptions<PnPGlobalSettingsOptions> globalOptions) :
             this(logger,
                 authenticationProvider,
                 sharePointRestClient,
                 microsoftGraphClient,
                 contextOptions?.Value,
-                globalOptions?.Value,
-                telemetryManager)
+                globalOptions?.Value)
         {
         }
 
@@ -109,8 +113,7 @@ namespace PnP.Core.Services
                            SharePointRestClient sharePointRestClient,
                            MicrosoftGraphClient microsoftGraphClient,
                            PnPContextFactoryOptions contextOptions,
-                           PnPGlobalSettingsOptions globalOptions,
-                           TelemetryManager telemetryManager)
+                           PnPGlobalSettingsOptions globalOptions)
         {
             Id = Guid.NewGuid();
             Logger = logger;
@@ -123,7 +126,6 @@ namespace PnP.Core.Services
             GraphClient = microsoftGraphClient;
             GlobalOptions = globalOptions;
             ContextOptions = contextOptions;
-            telemetry = telemetryManager;
 
             if (ContextOptions != null)
             {
@@ -140,7 +142,7 @@ namespace PnP.Core.Services
                 {
                     MicrosoftGraphAuthority = globalOptions.MicrosoftGraphAuthority;
                     AzureADLoginAuthority = globalOptions.AzureADLoginAuthority;
-                    
+
                     // Ensure the Microsoft Graph URL is set depending on the used cloud environment
                     GraphClient.UpdateBaseAddress(MicrosoftGraphAuthority);
                 }
@@ -151,7 +153,7 @@ namespace PnP.Core.Services
                 }
             }
 
-            BatchClient = new BatchClient(this, GlobalOptions, telemetryManager);
+            BatchClient = new BatchClient(this, GlobalOptions);
         }
         #endregion
 
@@ -428,6 +430,17 @@ namespace PnP.Core.Services
         }
 
         /// <summary>
+        /// Entry point for Copilot functionality
+        /// </summary>
+        public ICopilot Copilot
+        {
+            get
+            {
+                (copilot.Value as Copilot).PnPContext = this;
+                return copilot.Value;
+            }
+        }
+        /// <summary>
         /// Entry point for the ContentTypeHub object
         /// </summary>
         public IContentTypeHub ContentTypeHub
@@ -451,7 +464,7 @@ namespace PnP.Core.Services
         {
             return BatchClient.EnsureBatch();
         }
-        
+
         /// <summary>
         /// Gets an ongoing Graph long-running operation.
         /// </summary>
@@ -601,7 +614,7 @@ namespace PnP.Core.Services
         /// <param name="groupId">Id of the other Microsoft 365 group to create a <see cref="PnPContext"/> for</param>
         /// <returns>New <see cref="PnPContext"/></returns>
         public PnPContext Clone(Guid groupId)
-        { 
+        {
             return CloneAsync(groupId).GetAwaiter().GetResult();
         }
 
@@ -678,7 +691,7 @@ namespace PnP.Core.Services
 
         private PnPContext PrepareClonedContext()
         {
-            using (PnPContext clonedContext = new PnPContext(Logger, AuthenticationProvider, RestClient, GraphClient, ContextOptions, GlobalOptions, telemetry)
+            using (PnPContext clonedContext = new PnPContext(Logger, AuthenticationProvider, RestClient, GraphClient, ContextOptions, GlobalOptions)
             {
                 // Take over graph settings
                 GraphCanUseBeta = graphCanUseBeta,
@@ -686,6 +699,8 @@ namespace PnP.Core.Services
                 GraphFirst = GraphFirst,
                 Environment = Environment,
                 Properties = Properties,
+                // Requests made via a cloned context must stop when this context's token is cancelled
+                CancellationToken = CancellationToken,
             })
             {
                 return clonedContext;
@@ -697,7 +712,7 @@ namespace PnP.Core.Services
 
         internal async Task<Guid> GetTenantIdAsync()
         {
-            // in case telemetry is configured, the globaloptions already has a populated tenantid value
+            // the tenant id is resolved once and then cached in the global options
             if (GlobalOptions.AADTenantId == Guid.Empty)
             {
                 var useOpenIdConfiguration = false;
@@ -899,7 +914,6 @@ namespace PnP.Core.Services
             if (disposing)
             {
                 // Future, lightweight, custom logic comes here
-                // Note: flushing telemetry does not belong here since apps potentially can create/dispose a lot of contexts
             }
 
             disposed = true;

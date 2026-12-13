@@ -193,6 +193,16 @@ namespace PnP.Core.Model.SharePoint
             // not be added which is indicated via the HasException property on the field. If so then throw an error.
             if (field.TryGetProperty("HasException", out JsonElement hasExceptionProperty) && hasExceptionProperty.GetBoolean() == true)
             {
+                var errorMessage = string.Format(PnPCoreResources.Exception_ListItemAdd_WrongInternalFieldName, fieldName);
+                var serverErrorMessage = field.TryGetProperty("ErrorMessage", out JsonElement errorMessageProperty)
+                    && errorMessageProperty.ValueKind == JsonValueKind.String
+                    ? errorMessageProperty.GetString()
+                    : null;
+                var serverErrorCode = field.TryGetProperty("ErrorCode", out JsonElement errorCodeProperty)
+                    && errorCodeProperty.ValueKind == JsonValueKind.Number
+                    && errorCodeProperty.TryGetInt64(out long parsedErrorCode) ? parsedErrorCode : 0;
+                var error = new SharePointRestError(ErrorType.SharePointRestServiceError, (int)System.Net.HttpStatusCode.OK, errorMessage, serverErrorCode, serverErrorMessage);
+
                 bool handled = false;
                 if (batchRequestId != Guid.Empty)
                 {
@@ -203,14 +213,14 @@ namespace PnP.Core.Model.SharePoint
                         actualBatch.AddBatchResult(actualBatch.GetRequest(batchRequestId),
                                                  System.Net.HttpStatusCode.OK,
                                                  value.ToString(),
-                                                 new SharePointRestError(ErrorType.SharePointRestServiceError, (int)System.Net.HttpStatusCode.OK, string.Format(PnPCoreResources.Exception_ListItemAdd_WrongInternalFieldName, fieldName)));
+                                                 error);
                         handled = true;
                     }
                 }
 
                 if (!handled)
                 {
-                    throw new SharePointRestServiceException(string.Format(PnPCoreResources.Exception_ListItemAdd_WrongInternalFieldName, fieldName));
+                    throw new SharePointRestServiceException(errorMessage, error);
                 }
             }
 
@@ -685,13 +695,14 @@ namespace PnP.Core.Model.SharePoint
             {
                 field.FieldValue = DateTimeToSharePointWebDateTimeString(context, dateValue);
             }
-            else if (changedProp.Value != null && (changedProp.Value is int))
+            else if (changedProp.Value != null && (changedProp.Value is int || changedProp.Value is long))
             {
                 field.FieldValue = changedProp.Value.ToString();
             }
-            else if (changedProp.Value != null && (changedProp.Value is double doubleValue))
+            else if (changedProp.Value != null && (changedProp.Value is double || changedProp.Value is float || changedProp.Value is decimal))
             {
-                field.FieldValue = DoubleToSharePointString(context, doubleValue);
+                // Format float and decimal as they are: casting a float to double turns 0.1f into 0.100000001490116
+                field.FieldValue = NumberToSharePointString(context, (IFormattable)changedProp.Value);
             }
             else if (changedProp.Value != null && (changedProp.Value is bool boolValue))
             {
@@ -715,14 +726,14 @@ namespace PnP.Core.Model.SharePoint
             return (localDateTime).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
         }
 
-        private static string DoubleToSharePointString(PnPContext context, double input)
+        private static string NumberToSharePointString(PnPContext context, IFormattable input)
         {
             NumberFormatInfo nfi = new NumberFormatInfo
             {
                 NumberDecimalSeparator = context.Web.RegionalSettings.DecimalSeparator
             };
 
-            return input.ToString(nfi);
+            return input.ToString(null, nfi);
         }
 
         #endregion
@@ -1497,6 +1508,11 @@ namespace PnP.Core.Model.SharePoint
             body.scope = ShareScope.Organization;
             body.type = organizationalLinkOptions.Type;
 
+            if (organizationalLinkOptions.ExpirationDateTime != DateTime.MinValue)
+            {
+                body.expirationDateTime = SharingManager.FormatExpirationDateTime(organizationalLinkOptions.ExpirationDateTime);
+            }
+
             return await CreateSharingLinkAsync(body).ConfigureAwait(false);
 
         }
@@ -1521,7 +1537,7 @@ namespace PnP.Core.Model.SharePoint
 
             if (anonymousLinkOptions.ExpirationDateTime != DateTime.MinValue)
             {
-                body.expirationDateTime = anonymousLinkOptions.ExpirationDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+                body.expirationDateTime = SharingManager.FormatExpirationDateTime(anonymousLinkOptions.ExpirationDateTime);
             }
 
             return await CreateSharingLinkAsync(body).ConfigureAwait(false);
@@ -1572,6 +1588,11 @@ namespace PnP.Core.Model.SharePoint
             body.scope = ShareScope.Users;
             body.type = userLinkOptions.Type;
             body.recipients = userLinkOptions.Recipients;
+
+            if (userLinkOptions.ExpirationDateTime != DateTime.MinValue)
+            {
+                body.expirationDateTime = SharingManager.FormatExpirationDateTime(userLinkOptions.ExpirationDateTime);
+            }
 
             return await CreateSharingLinkAsync(body).ConfigureAwait(false);
         }

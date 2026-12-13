@@ -293,7 +293,7 @@ namespace PnP.Core.Model.SharePoint
             else
             {
                 html.Append($@"<div {CanvasControlAttribute}=""{CanvasControlData}"" {CanvasDataVersionAttribute}=""{CanvasDataVersion}"" {ControlDataAttribute}=""{JsonControlData.Replace("\"", "&quot;")}"">");
-                html.Append($@"<div {WebPartAttribute}=""{WebPartData}"" {WebPartDataVersionAttribute}=""{DataVersion}"" {WebPartDataAttribute}=""{JsonWebPartData.Replace("\"", "&quot;").Replace("<", "&lt;").Replace(">", "&gt;")}"">");
+                html.Append($@"<div {WebPartAttribute}=""{WebPartData}"" {WebPartDataVersionAttribute}=""{DataVersion}"" {WebPartDataAttribute}=""{WebUtility.HtmlEncode(JsonWebPartData)}"">");
                 html.Append($@"<div {WebPartComponentIdAttribute}=""{WebPartId}""></div>");
                 html.Append($@"<div {WebPartHtmlPropertiesAttribute}=""{HtmlProperties}"">");
                 RenderHtmlProperties(ref html);
@@ -622,6 +622,13 @@ namespace PnP.Core.Model.SharePoint
             controlType = SpControlData.ControlType;
             RichTextEditorInstanceId = SpControlData.RteInstanceId;
 
+            // A web part declares full bleed support in its manifest, which is not part of the page markup. When SharePoint
+            // stored the web part in a one column full width section (section factor 0) then it does support full bleed
+            if (SpControlData.Position?.SectionFactor == 0)
+            {
+                SupportsFullBleed = true;
+            }
+
             IElement wpDiv = null;
             string decodedWebPart = null;
 
@@ -640,8 +647,7 @@ namespace PnP.Core.Model.SharePoint
                     // This is a valid web part
                     WebPartData = wpDiv.GetAttribute(WebPartAttribute);
 
-                    // Decode the html encoded string
-                    decodedWebPart = WebUtility.HtmlDecode(wpDiv.GetAttribute(WebPartDataAttribute));
+                    decodedWebPart = wpDiv.GetAttribute(WebPartDataAttribute);
                 }
                 else
                 {
@@ -667,12 +673,36 @@ namespace PnP.Core.Model.SharePoint
                 return;
             }
 
-            decodedWebPart = EscapeJsonValues(decodedWebPart);
-
-            if (!SafeDeserializeDecoded(decodedWebPart, out var wpJObject))
+            JsonElement wpJObject = default;
+            bool parsedWebPartData = false;
+            if (wpDiv != null)
             {
-                Title = "Failed to deserialize WebPart";
-                return;
+                try
+                {
+                    wpJObject = JsonSerializer.Deserialize<JsonElement>(decodedWebPart);
+                    parsedWebPartData = true;
+                }
+                catch (JsonException)
+                {
+                    // Retry malformed web part data using the existing recovery path below.
+                }
+            }
+
+            if (!parsedWebPartData)
+            {
+                if (wpDiv != null)
+                {
+                    // The HTML parser already decodes attribute entities. Preserve the legacy recovery path for payloads that need additional decoding.
+                    decodedWebPart = WebUtility.HtmlDecode(decodedWebPart);
+                }
+
+                decodedWebPart = EscapeJsonValues(decodedWebPart);
+
+                if (!SafeDeserializeDecoded(decodedWebPart, out wpJObject))
+                {
+                    Title = "Failed to deserialize WebPart";
+                    return;
+                }
             }
 
             if (wpJObject.TryGetProperty("title", out JsonElement titleProperty))
@@ -707,21 +737,14 @@ namespace PnP.Core.Model.SharePoint
                 dataVersion = dataVersionValue.GetString();
             }
 
-            // Check for fullbleed supporting web parts
-            if (wpJObject.TryGetProperty("properties", out JsonElement properties))
+            // Ensure that for first party web parts that support full bleed we set the SupportsFullBleed flag, the isFullWidth
+            // property was already handled when setting the PropertiesJson
+            if (Page.IdToDefaultWebPart(WebPartId) == DefaultWebPart.PageTitle || //Message ID: MC791596 / Roadmap ID: 386904
+                Page.IdToDefaultWebPart(WebPartId) == DefaultWebPart.Image ||
+                Page.IdToDefaultWebPart(WebPartId) == DefaultWebPart.Hero ||
+                Page.IdToDefaultWebPart(WebPartId) == DefaultWebPart.CountDown)
             {
-                if (properties.TryGetProperty("isFullWidth", out JsonElement isFullWidth))
-                {
-                    SupportsFullBleed = isFullWidth.GetBoolean();
-                }
-                // Ensure that for first party web parts that support full bleed we set the SupportsFullBleed flag
-                else if (Page.IdToDefaultWebPart(WebPartId) == DefaultWebPart.PageTitle || //Message ID: MC791596 / Roadmap ID: 386904
-                         Page.IdToDefaultWebPart(WebPartId) == DefaultWebPart.Image ||
-                         Page.IdToDefaultWebPart(WebPartId) == DefaultWebPart.Hero ||
-                         Page.IdToDefaultWebPart(WebPartId) == DefaultWebPart.CountDown)
-                {
-                    SupportsFullBleed = true;
-                }
+                SupportsFullBleed = true;
             }
 
             // Store the server processed content as that's needed for full fidelity
@@ -878,6 +901,16 @@ namespace PnP.Core.Model.SharePoint
                 {
                     Properties = parsedJson;
                 }
+            }
+
+            // Setting isFullWidth marks a web part as full bleed capable, honor it whenever the properties are set so that
+            // web parts hosted in a one column full width section can be added or updated. Never revoke full bleed support
+            // here as that might have been set based on the web part manifest or the section the web part was loaded from
+            if (Properties.ValueKind == JsonValueKind.Object &&
+                Properties.TryGetProperty("isFullWidth", out JsonElement isFullWidth) &&
+                isFullWidth.ValueKind == JsonValueKind.True)
+            {
+                SupportsFullBleed = true;
             }
 
             if (wpConfigRoot.TryGetProperty("dataVersion", out JsonElement dataVersion))
